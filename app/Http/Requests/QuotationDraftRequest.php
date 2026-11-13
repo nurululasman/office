@@ -26,11 +26,17 @@ class QuotationDraftRequest extends FormRequest
     public function rules(): array
     {
         return [
+            'source_quotation_id' => ['nullable', 'uuid', 'exists:quotations,id'],
             'template_id' => ['required', 'uuid', Rule::exists('document_templates', 'id')->where(function ($query): void {
                 $query->where('type', 'quotation')->where(function ($query): void {
                     $query->where('is_active', true);
                     if ($this->route('quotation') instanceof Quotation) {
                         $query->orWhere('id', $this->route('quotation')->template_id);
+                    } elseif (is_string($this->input('source_quotation_id')) && $this->input('source_quotation_id') !== '') {
+                        $sourceTemplateId = Quotation::query()->whereKey($this->input('source_quotation_id'))->value('template_id');
+                        if ($sourceTemplateId) {
+                            $query->orWhere('id', $sourceTemplateId);
+                        }
                     }
                 });
             })],

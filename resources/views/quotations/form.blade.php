@@ -5,6 +5,8 @@
 @section('content')
 @php
     $isEdit = $quotation->exists;
+    $sourceQuotation = $sourceQuotation ?? null;
+    $sourceQuotations = $sourceQuotations ?? collect();
     $selected = old('template_id', $selectedTemplateId ?: $templates->first()?->getKey());
     $templateDefaults = $templates->mapWithKeys(fn ($template) => [$template->getKey() => [
         'intro_text' => $template->default_intro_text,
@@ -18,7 +20,7 @@
             'terms' => $template->default_terms,
         ],
     ]]);
-    if ($quotation->exists) {
+    if ($quotation->exists || $quotation->template_id) {
         $templateSettings[$quotation->template_id] = [
             'defaults' => ['intro_text' => null, 'closing_text' => null, 'terms' => []],
         ];
@@ -26,9 +28,32 @@
 @endphp
 <div class="page-header d-print-none"><div class="container-xl"><div class="page-pretitle">Quotation</div><h1 class="page-title">{{ $isEdit ? 'Edit draft quotation' : 'Buat draft quotation' }}</h1></div></div>
 <div class="page-body"><div class="container-xl">
+@if(! $isEdit && $sourceQuotations->isNotEmpty())
+<form method="GET" action="{{ route('quotations.create') }}" class="card mb-3">
+    <div class="card-body">
+        <div class="row g-2 align-items-end">
+            <div class="col-md">
+                <label class="form-label" for="duplicate_from">Duplikat format dari quotation sebelumnya (opsional)</label>
+                <select class="form-select" id="duplicate_from" name="duplicate_from">
+                    <option value="">— Buat dari template kosong —</option>
+                    @foreach($sourceQuotations as $item)
+                        <option value="{{ $item->getKey() }}" @selected($sourceQuotation?->is($item))>
+                            {{ $item->document?->number ?? 'DRAFT' }} · {{ $item->quotation_date->format('d M Y') }} · {{ $item->subject }} ({{ $item->customer_name }})
+                        </option>
+                    @endforeach
+                </select>
+            </div>
+            <div class="col-auto">
+                <button type="submit" class="btn btn-outline-primary">Gunakan format quotation</button>
+            </div>
+        </div>
+    </div>
+</form>
+@endif
 <form method="POST" action="{{ $isEdit ? route('quotations.update', $quotation) : route('quotations.store') }}" id="quotation-form">
     @csrf @if($isEdit) @method('PUT') @endif
     @if($isEdit)<input type="hidden" name="lock_version" value="{{ $quotation->lock_version }}">@endif
+    @if($sourceQuotation)<input type="hidden" name="source_quotation_id" value="{{ $sourceQuotation->getKey() }}">@endif
     <div class="card mb-3"><div class="card-header"><h2 class="card-title">Identitas quotation</h2></div><div class="card-body"><div class="row g-3">
         <div class="col-md-6"><label class="form-label" for="template_id">Template aktif</label><select class="form-select" id="template_id" name="template_id" required @disabled($templates->isEmpty())><option value="">Pilih template</option>@foreach($templates as $template)<option value="{{ $template->getKey() }}" @selected($selected === $template->getKey())>{{ $template->name }} · v{{ $template->version }} · {{ $template->companyProfile->display_name }}</option>@endforeach</select><div class="form-hint">Versi template dan branding disimpan sebagai snapshot quotation.</div></div>
         <div class="col-md-3"><label class="form-label" for="quotation_date">Tanggal</label><input class="form-control" type="date" id="quotation_date" name="quotation_date" value="{{ old('quotation_date', $quotation->quotation_date?->format('Y-m-d')) }}" required></div>
@@ -72,8 +97,8 @@
             <div class="form-hint">Kalimat pembuka sebelum daftar item quotation. Nilai awal dimuat dari template aktif dan dapat disesuaikan / dioverride khusus untuk quotation ini.</div>
         </div>
     </div>
-    <div class="card mb-3"><div class="card-header"><h2 class="card-title">Item quotation</h2></div><div class="card-body"><label class="form-label" for="content_html">Isi item</label><textarea class="form-control" id="content_html" name="content_html" rows="20" required data-editor-mode="item">{{ old('content_html', $quotation->exists ? $quotation->content_html : '') }}</textarea><div class="form-hint">Editor ini hanya untuk item quotation. Buat tabel, daftar, dan format item secara bebas; hasilnya disimpan sebagai HTML yang telah disanitasi.</div><div class="alert alert-warning mt-2 d-none" id="tinymce-fallback" role="status">Editor visual tidak dapat dimuat. Konten item masih dapat diedit sebagai HTML source.</div></div></div>
-    <div class="card mb-3"><div class="card-header"><h2 class="card-title">Terms quotation</h2></div><div class="card-body"><label class="form-label" for="terms_html">Isi terms</label><textarea class="form-control" id="terms_html" name="terms_html" rows="12" required data-editor-mode="item">{{ old('terms_html', $quotation->exists ? $quotation->terms_html : '') }}</textarea><div class="form-hint">Editor ini hanya untuk terms quotation. Gunakan daftar, tabel, atau format HTML lain sesuai kebutuhan.</div></div></div>
+    <div class="card mb-3"><div class="card-header"><h2 class="card-title">Item quotation</h2></div><div class="card-body"><label class="form-label" for="content_html">Isi item</label><textarea class="form-control" id="content_html" name="content_html" rows="20" required data-editor-mode="item">{{ old('content_html', $quotation->content_html ?? '') }}</textarea><div class="form-hint">Editor ini hanya untuk item quotation. Buat tabel, daftar, dan format item secara bebas; hasilnya disimpan sebagai HTML yang telah disanitasi.</div><div class="alert alert-warning mt-2 d-none" id="tinymce-fallback" role="status">Editor visual tidak dapat dimuat. Konten item masih dapat diedit sebagai HTML source.</div></div></div>
+    <div class="card mb-3"><div class="card-header"><h2 class="card-title">Terms quotation</h2></div><div class="card-body"><label class="form-label" for="terms_html">Isi terms</label><textarea class="form-control" id="terms_html" name="terms_html" rows="12" required data-editor-mode="item">{{ old('terms_html', $quotation->terms_html ?? '') }}</textarea><div class="form-hint">Editor ini hanya untuk terms quotation. Gunakan daftar, tabel, atau format HTML lain sesuai kebutuhan.</div></div></div>
     <div class="card mb-3">
         <div class="card-header d-flex align-items-center justify-content-between">
             <h2 class="card-title mb-0">Penutup quotation (Kalimat Penutup)</h2>

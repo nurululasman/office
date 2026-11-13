@@ -22,6 +22,11 @@ class QuotationPolicy
         return $user->hasPermissionTo('quotations.create');
     }
 
+    public function duplicate(User $user, Quotation $quotation): bool
+    {
+        return $this->view($user, $quotation) && $this->create($user);
+    }
+
     public function update(User $user, Quotation $quotation): bool
     {
         if (! in_array($quotation->status, ['draft', 'rejected'], true)) {

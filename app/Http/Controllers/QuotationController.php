@@ -43,24 +43,108 @@ class QuotationController extends Controller
         return view('quotations.index', compact('quotations', 'filters'));
     }
 
-    public function create(): View
+    public function create(Request $request): View
     {
         Gate::authorize('create', Quotation::class);
 
-        return view('quotations.form', [
-            'quotation' => new Quotation(['quotation_date' => now(config('office.business_timezone'))->toDateString(), 'currency' => 'IDR']),
-            'templates' => $this->templates(),
-            'selectedTemplateId' => null,
-            'senders' => User::query()->where('is_active', true)->orderBy('name')->get(),
+        $validated = $request->validate([
+            'duplicate_from' => ['nullable', 'uuid', 'exists:quotations,id'],
         ]);
+
+        $templates = $this->templates();
+        $senders = User::query()->where('is_active', true)->orderBy('name')->get();
+        $sourceQuotation = null;
+        $selectedTemplateId = null;
+
+        if (! empty($validated['duplicate_from'])) {
+            $sourceQuotation = Quotation::query()->with(['template.companyProfile', 'document', 'terms'])->findOrFail($validated['duplicate_from']);
+            Gate::authorize('duplicate', $sourceQuotation);
+            $quotation = $this->makeDuplicateModel($sourceQuotation, $request->user());
+            $selectedTemplateId = $sourceQuotation->template_id;
+
+            if ($sourceQuotation->template && ! $templates->contains('id', $sourceQuotation->template_id)) {
+                $templates->push($sourceQuotation->template);
+            }
+            if ($quotation->sender_id && ! $senders->contains('id', $quotation->sender_id)) {
+                $sender = User::find($quotation->sender_id);
+                if ($sender) {
+                    $senders->push($sender);
+                }
+            }
+        } else {
+            $quotation = new Quotation([
+                'quotation_date' => now(config('office.business_timezone'))->toDateString(),
+                'currency' => 'IDR',
+            ]);
+        }
+
+        $sourceQuotations = Quotation::query()
+            ->with('document')
+            ->latest('quotation_date')
+            ->latest()
+            ->limit(50)
+            ->get();
+
+        return view('quotations.form', [
+            'quotation' => $quotation,
+            'templates' => $templates,
+            'selectedTemplateId' => $selectedTemplateId,
+            'senders' => $senders,
+            'sourceQuotation' => $sourceQuotation,
+            'sourceQuotations' => $sourceQuotations,
+        ]);
+    }
+
+    public function duplicate(Quotation $quotation, Request $request, AuditLogger $audit): RedirectResponse
+    {
+        Gate::authorize('duplicate', $quotation);
+
+        $duplicate = DB::transaction(function () use ($quotation, $request, $audit): Quotation {
+            $quotation->loadMissing(['template.companyProfile', 'document', 'terms']);
+            $duplicate = $this->makeDuplicateModel($quotation, $request->user());
+            $duplicate->save();
+
+            $audit->record(
+                'quotation.duplicated',
+                $request->user(),
+                $duplicate,
+                after: $duplicate->toArray(),
+                context: [
+                    'source_quotation_id' => $quotation->getKey(),
+                    'source_document_number' => $quotation->document?->number,
+                ],
+                request: $request,
+            );
+
+            return $duplicate;
+        });
+
+        return redirect()->route('quotations.edit', $duplicate)
+            ->with('status', 'Draft quotation berhasil diduplikasi. Silakan sesuaikan konten datanya.');
     }
 
     public function store(QuotationDraftRequest $request, AuditLogger $audit): RedirectResponse
     {
         $quotation = DB::transaction(function () use ($request, $audit): Quotation {
             $quotation = new Quotation;
+            $source = null;
+            if ($request->filled('source_quotation_id')) {
+                $source = Quotation::query()->find($request->validated('source_quotation_id'));
+                if ($source && $source->template_id === $request->validated('template_id')) {
+                    $quotation->template_id = $source->template_id;
+                    $quotation->template_snapshot = $source->template_snapshot;
+                    $quotation->template_content_sha256 = $source->template_content_sha256;
+                }
+            }
             $this->persist($quotation, $request->validated(), $request->user()->getKey());
-            $audit->record('quotation.created', $request->user(), $quotation, after: $quotation->toArray(), request: $request);
+            $audit->record(
+                $source ? 'quotation.duplicated' : 'quotation.created',
+                $request->user(),
+                $quotation,
+                after: $quotation->toArray(),
+                context: $source ? ['source_quotation_id' => $source->getKey()] : [],
+                request: $request,
+            );
 
             return $quotation;
         });
@@ -211,7 +295,7 @@ class QuotationController extends Controller
     private function persist(Quotation $quotation, array $data, int $creatorId): void
     {
         $template = DocumentTemplate::query()->findOrFail($data['template_id']);
-        $keepsTemplate = $quotation->exists && $quotation->template_id === $template->getKey();
+        $keepsTemplate = ($quotation->exists || $quotation->template_snapshot !== null) && $quotation->template_id === $template->getKey();
         $contentHtml = app(DocumentTemplateHtmlSanitizer::class)->sanitize((string) $data['content_html']);
         $termsHtml = app(DocumentTemplateHtmlSanitizer::class)->sanitize((string) $data['terms_html']);
 
@@ -224,7 +308,7 @@ class QuotationController extends Controller
         $senderName = ($sender && ! empty($sender->name)) ? $sender->name : ($data['sender_name'] ?? '');
 
         $fillData = array_merge(
-            collect($data)->except(['content_html', 'terms_html', 'lock_version', 'submit_action'])->all(),
+            collect($data)->except(['content_html', 'terms_html', 'lock_version', 'submit_action', 'source_quotation_id'])->all(),
             [
                 'created_by' => $creatorId,
                 'sender_id' => $senderId,
@@ -241,6 +325,61 @@ class QuotationController extends Controller
         );
 
         $quotation->fill($fillData)->save();
+    }
+
+    private function makeDuplicateModel(Quotation $source, User $actor): Quotation
+    {
+        $sanitizer = app(DocumentTemplateHtmlSanitizer::class);
+        $contentHtml = $sanitizer->sanitize((string) ($source->content_html ?? ''));
+        $termsHtml = $sanitizer->sanitize((string) ($source->terms_html ?? ''));
+        if ($termsHtml === '' && $source->terms->isNotEmpty()) {
+            $items = $source->terms->map(fn ($term) => '<li>'.e((string) $term->content).'</li>')->implode('');
+            $termsHtml = $sanitizer->sanitize('<ol>'.$items.'</ol>');
+        }
+
+        $creatorId = (int) $actor->getKey();
+        $sender = $source->sender_id
+            ? User::query()->whereKey($source->sender_id)->where('is_active', true)->first()
+            : null;
+        $senderId = $sender ? (int) $sender->getKey() : $creatorId;
+        $senderName = $sender && ! empty($sender->name)
+            ? $sender->name
+            : (! empty($actor->name) ? $actor->name : ($source->sender_name ?? ''));
+
+        $isSelfSender = $senderId === $creatorId;
+        $approvalMode = ! $isSelfSender ? 'maker_checker' : $this->approvalMode();
+
+        $template = $source->template ?? DocumentTemplate::query()->with('companyProfile')->find($source->template_id);
+        $templateSnapshot = $source->template_snapshot ?? $template?->snapshot();
+        $templateContentSha256 = $source->template_content_sha256 ?? $template?->content_sha256;
+
+        return new Quotation([
+            'created_by' => $creatorId,
+            'sender_id' => $senderId,
+            'sender_name' => $senderName,
+            'sender_title' => $source->sender_title,
+            'template_id' => $source->template_id,
+            'status' => 'draft',
+            'approval_mode' => $approvalMode,
+            'quotation_date' => now(config('office.business_timezone'))->toDateString(),
+            'subject' => $source->subject,
+            'customer_name' => $source->customer_name,
+            'customer_address' => $source->customer_address,
+            'attention_name' => $source->attention_name,
+            'attention_role' => $source->attention_role,
+            'item_schema' => $source->item_schema ?? [],
+            'template_snapshot' => $templateSnapshot,
+            'template_content_sha256' => $templateContentSha256,
+            'placeholder_contract_version' => $source->placeholder_contract_version ?: DocumentTemplate::PLACEHOLDER_CONTRACT_VERSION,
+            'currency' => $source->currency ?: 'IDR',
+            'intro_text' => $source->intro_text,
+            'closing_text' => $source->closing_text,
+            'content_html' => $contentHtml,
+            'content_sha256' => hash('sha256', $contentHtml),
+            'terms_html' => $termsHtml,
+            'terms_sha256' => hash('sha256', $termsHtml),
+            'lock_version' => 0,
+        ]);
     }
 
     private function approvalMode(): string

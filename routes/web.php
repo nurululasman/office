@@ -52,6 +52,7 @@ Route::middleware(['auth', 'sso.session'])->group(function () {
     Route::post('/quotation-templates', [DocumentTemplateController::class, 'store'])->middleware('throttle:office-mutation')->name('quotation-templates.store');
     Route::put('/quotation-templates/{document_template}', [DocumentTemplateController::class, 'update'])->middleware('throttle:office-mutation')->name('quotation-templates.update');
     Route::get('/quotations/{quotation}/preview', [QuotationController::class, 'preview'])->middleware('throttle:office-preview')->name('quotations.preview');
+    Route::post('/quotations/{quotation}/duplicate', [QuotationController::class, 'duplicate'])->middleware('throttle:office-mutation')->name('quotations.duplicate');
     Route::get('/quotations/{quotation}/pdf/preview', [QuotationController::class, 'previewPdf'])->middleware('throttle:office-preview')->name('quotations.pdf.preview');
     Route::get('/quotations/{quotation}/pdf/download', [QuotationController::class, 'downloadPdf'])->middleware('throttle:office-preview')->name('quotations.pdf.download');
     Route::post('/quotations/{quotation}/pdf/regenerate', [QuotationController::class, 'regeneratePdf'])->middleware('throttle:office-mutation')->name('quotations.pdf.regenerate');

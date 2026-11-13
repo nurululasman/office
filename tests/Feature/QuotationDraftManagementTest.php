@@ -484,6 +484,125 @@ class QuotationDraftManagementTest extends TestCase
         $previewResponse->assertSee('Custom Closing: Overridden by user');
     }
 
+    public function test_maker_can_duplicate_existing_quotation_and_replace_content_data(): void
+    {
+        $originalMaker = $this->userWithRole('quotation-maker');
+        $secondMaker = $this->userWithRole('quotation-maker');
+        $auditor = $this->userWithRole('auditor');
+        $template = $this->template();
+
+        $payload = $this->payload($template);
+        $payload['subject'] = 'Export Rate Offer Q1';
+        $payload['customer_name'] = 'PT Pelanggan Lama';
+        $payload['intro_text'] = 'Intro format lama';
+        $payload['closing_text'] = 'Closing format lama';
+        $payload['content_html'] = '<table style="border-collapse: collapse; width: 100%" border="1"><thead><tr><th>Layanan</th><th>Tarif</th></tr></thead><tbody><tr><td>Container 20ft</td><td>1500000</td></tr></tbody></table>';
+        $payload['terms_html'] = '<ol><li>Pembayaran 14 hari</li><li>Belum termasuk PPN</li></ol>';
+
+        $this->as($originalMaker)->post(route('quotations.store'), $payload)->assertRedirect();
+        $source = Quotation::query()->sole();
+
+        // Simulate source quotation already completed and template archived
+        $source->update([
+            'status' => 'complete',
+            'completed_at' => now(),
+            'completed_by' => $originalMaker->getKey(),
+        ]);
+        $template->update(['is_active' => false, 'status' => 'archived']);
+
+        // Index and show pages display Duplikat action for maker, but not for auditor
+        $this->as($secondMaker)->get(route('quotations.index'))
+            ->assertOk()
+            ->assertSee(route('quotations.duplicate', $source), false);
+        $this->as($secondMaker)->get(route('quotations.show', $source))
+            ->assertOk()
+            ->assertSee(route('quotations.duplicate', $source), false);
+        $this->as($auditor)->get(route('quotations.index'))
+            ->assertOk()
+            ->assertDontSee(route('quotations.duplicate', $source), false);
+        $this->as($auditor)->post(route('quotations.duplicate', $source))
+            ->assertForbidden();
+
+        // Duplicate quotation as secondMaker
+        $duplicateResponse = $this->as($secondMaker)->post(route('quotations.duplicate', $source));
+        $this->assertDatabaseCount('quotations', 2);
+
+        $duplicated = Quotation::query()->whereKeyNot($source->getKey())->sole();
+        $duplicateResponse->assertRedirect(route('quotations.edit', $duplicated));
+
+        $this->assertSame('draft', $duplicated->status);
+        $this->assertNull($duplicated->document_id);
+        $this->assertNull($duplicated->completed_at);
+        $this->assertTrue($duplicated->creator->is($secondMaker));
+        $this->assertSame($source->template_id, $duplicated->template_id);
+        $this->assertSame($source->template_snapshot, $duplicated->template_snapshot);
+        $this->assertSame($source->content_html, $duplicated->content_html);
+        $this->assertSame($source->terms_html, $duplicated->terms_html);
+        $this->assertSame('Intro format lama', $duplicated->intro_text);
+        $this->assertSame('Closing format lama', $duplicated->closing_text);
+        $this->assertDatabaseHas('audit_logs', [
+            'action' => 'quotation.duplicated',
+            'subject_id' => $duplicated->getKey(),
+        ]);
+
+        // Edit page loads the duplicated format & content ready to be modified
+        $this->as($secondMaker)->get(route('quotations.edit', $duplicated))
+            ->assertOk()
+            ->assertSee('Export Rate Offer Q1')
+            ->assertSee('Container 20ft')
+            ->assertSee('Pembayaran 14 hari');
+
+        // User replaces the content data while keeping the table format
+        $updatePayload = [
+            'template_id' => $duplicated->template_id,
+            'quotation_date' => '2026-11-13',
+            'subject' => 'Export Rate Offer Q4',
+            'customer_name' => 'PT Pelanggan Baru',
+            'customer_address' => 'Surabaya',
+            'attention_name' => 'Siti',
+            'attention_role' => 'Logistics Head',
+            'sender_id' => $secondMaker->getKey(),
+            'sender_name' => $secondMaker->name,
+            'sender_title' => 'Account Executive',
+            'currency' => 'IDR',
+            'intro_text' => $duplicated->intro_text,
+            'closing_text' => $duplicated->closing_text,
+            'content_html' => '<table style="border-collapse: collapse; width: 100%" border="1"><thead><tr><th>Layanan</th><th>Tarif</th></tr></thead><tbody><tr><td>Container 20ft</td><td>1750000</td></tr></tbody></table>',
+            'terms_html' => $duplicated->terms_html,
+            'lock_version' => $duplicated->lock_version,
+        ];
+
+        $this->as($secondMaker)->put(route('quotations.update', $duplicated), $updatePayload)
+            ->assertSessionHasNoErrors()
+            ->assertRedirect(route('quotations.show', $duplicated));
+
+        $duplicated->refresh();
+        $this->assertSame('Export Rate Offer Q4', $duplicated->subject);
+        $this->assertSame('PT Pelanggan Baru', $duplicated->customer_name);
+        $this->assertStringContainsString('1750000', $duplicated->content_html);
+
+        // Source quotation remains untouched
+        $source->refresh();
+        $this->assertSame('Export Rate Offer Q1', $source->subject);
+        $this->assertSame('PT Pelanggan Lama', $source->customer_name);
+        $this->assertStringContainsString('1500000', $source->content_html);
+    }
+
+    public function test_create_form_can_prefill_from_selected_quotation(): void
+    {
+        $maker = $this->userWithRole('quotation-maker');
+        $template = $this->template();
+        $this->as($maker)->post(route('quotations.store'), $this->payload($template))->assertRedirect();
+        $source = Quotation::query()->sole();
+
+        $this->as($maker)->get(route('quotations.create', ['duplicate_from' => $source->getKey()]))
+            ->assertOk()
+            ->assertSee('Storage service')
+            ->assertSee('Customer A')
+            ->assertSee('Storage / day')
+            ->assertSee('TOP 30 days');
+    }
+
     private function template(): DocumentTemplate
     {
         $profile = CompanyProfile::query()->create([
