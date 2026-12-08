@@ -6,6 +6,7 @@
         && preg_match('/^#[0-9a-fA-F]{6}$/', $snapshotCompany['primary_color'])
             ? $snapshotCompany['primary_color']
             : '#087eae';
+    $layoutProfile = is_string($layoutProfile ?? null) ? $layoutProfile : 'a4';
 @endphp
 <!doctype html>
 <html lang="id">
@@ -60,13 +61,64 @@
             .quotation-page { width: auto; min-height: 254mm; margin: 0; padding: 0 0 6mm; box-shadow: none; }
             .document-footer { position: fixed; right: 0; bottom: 0; left: 0; margin: 0; transform: none; }
         }
+        @if($layoutProfile === 'compact_f4')
+        @page { size: 215mm 330mm; margin: 12mm 14mm 12mm; }
+        body { font-size: 9.5pt; line-height: 1.24; }
+        h2 { margin: 0 0 1mm; font-size: 12.5pt; }
+        h3, h4 { margin: 0 0 0.8mm; }
+        p { margin: 0 0 1mm; }
+        hr { margin: 2mm 0; }
+        .quotation-page { width: 215mm; min-height: 330mm; padding: 12mm 14mm 16mm; }
+        .company-logo { min-height: 20mm; }
+        .company-logo img { width: 34mm; height: 26mm; }
+        .quotation-content table { margin: 0 0 2mm; font-size: 9pt; line-height: 1.2; }
+        .quotation-content table th, .quotation-content table td { padding: 0.7mm 1.5mm; line-height: 1.2; }
+        .quotation-content table p { margin: 0; }
+        .rate-table { margin: 0 0 2mm; }
+        .rate-table th, .rate-table td { padding: 0.7mm 1.5mm; font-size: 9pt; line-height: 1.2; }
+        .quotation-item-list, .terms, .quotation-content ul, .quotation-content ol { margin: 0 0 2mm; }
+        .quotation-content li { margin-bottom: 0.4mm; }
+        .signatures { margin-top: 2.5mm; }
+        .signature-space { height: 24mm !important; min-height: 24mm !important; }
+        .company-stamp-img { width: 24mm !important; height: 24mm !important; max-width: 24mm !important; max-height: 24mm !important; }
+        .user-signature-img { max-height: 21mm !important; }
+        .document-footer { font-size: 7.5pt; }
+        @media print {
+            .quotation-page { width: auto; min-height: auto; margin: 0; padding: 0 0 5mm; }
+        }
+        @elseif($layoutProfile === 'compact_f4_minimal')
+        @page { size: 215mm 330mm; margin: 10mm 12mm 10mm; }
+        body { font-size: 8.5pt; line-height: 1.16; }
+        h2 { margin: 0 0 0.8mm; font-size: 11.5pt; }
+        h3, h4 { margin: 0 0 0.6mm; font-size: 9.5pt; }
+        p { margin: 0 0 0.7mm; }
+        hr { margin: 1.5mm 0; }
+        .quotation-page { width: 215mm; min-height: 330mm; padding: 10mm 12mm 14mm; }
+        .company-logo { min-height: 16mm; }
+        .company-logo img { width: 28mm; height: 22mm; }
+        .quotation-content table { margin: 0 0 1.5mm; font-size: 8pt; line-height: 1.12; }
+        .quotation-content table th, .quotation-content table td { padding: 0.4mm 1.2mm; line-height: 1.12; }
+        .quotation-content table p { margin: 0; }
+        .rate-table { margin: 0 0 1.5mm; }
+        .rate-table th, .rate-table td { padding: 0.4mm 1.2mm; font-size: 8pt; line-height: 1.12; }
+        .quotation-item-list, .terms, .quotation-content ul, .quotation-content ol { margin: 0 0 1.5mm; padding-left: 5.5mm; }
+        .quotation-content li { margin-bottom: 0.2mm; }
+        .signatures { margin-top: 2mm; }
+        .signature-space { height: 20mm !important; min-height: 20mm !important; }
+        .company-stamp-img { width: 20mm !important; height: 20mm !important; max-width: 20mm !important; max-height: 20mm !important; }
+        .user-signature-img { max-height: 18mm !important; }
+        .document-footer { font-size: 7pt; }
+        @media print {
+            .quotation-page { width: auto; min-height: auto; margin: 0; padding: 0 0 4mm; }
+        }
+        @endif
     </style>
 </head>
 <body>
 @if($browserPreview ?? false)
     <div class="preview-toolbar">{{ $isDraft ? 'Preview draft - bukan dokumen resmi' : 'Preview dokumen resmi' }} <button type="button" onclick="window.print()">Cetak preview</button></div>
 @endif
-<main class="quotation-page" data-testid="quotation-preview">
+<main class="quotation-page" data-testid="quotation-preview" data-layout-profile="{{ $layoutProfile }}">
     <article class="quotation-content" data-template-rendered="true">{!! $renderedHtml !!}</article>
     <footer class="document-footer">{{ $isDraft ? 'DRAFT - NOT AN OFFICIAL DOCUMENT' : $quotation->document?->number }}</footer>
 </main>

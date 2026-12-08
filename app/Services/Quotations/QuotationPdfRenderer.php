@@ -12,8 +12,15 @@ use Symfony\Component\Process\Process;
 
 class QuotationPdfRenderer
 {
+    public const LAYOUT_A4_DEFAULT = 'a4';
+
+    public const LAYOUT_F4_COMPACT = 'compact_f4';
+
+    public const LAYOUT_F4_MINIMAL = 'compact_f4_minimal';
+
     public function __construct(
         private readonly QuotationDocumentRenderer $documentRenderer,
+        private readonly QuotationPdfPageInspector $pageInspector = new QuotationPdfPageInspector,
     ) {}
 
     public function render(GeneratedFile $file): void
@@ -26,29 +33,32 @@ class QuotationPdfRenderer
             throw new RuntimeException('PDF resmi hanya dapat dibuat dari snapshot quotation complete yang telah bernomor.');
         }
 
-        $html = $this->documentHtml($quotation);
+        $renderedContent = $this->documentRenderer->content($quotation, false);
+        $defaultHtml = $this->renderDocumentShell($quotation, $renderedContent, self::LAYOUT_A4_DEFAULT);
 
         $temporaryDirectory = storage_path('app/private/tmp/pdf-'.Str::uuid());
         File::ensureDirectoryExists($temporaryDirectory);
-        $htmlPath = $temporaryDirectory.DIRECTORY_SEPARATOR.'quotation.html';
-        $pdfPath = $temporaryDirectory.DIRECTORY_SEPARATOR.'quotation.pdf';
 
         try {
-            File::put($htmlPath, $html);
-            $process = new Process([
-                $this->chromeBinary(), '--headless=new', '--disable-gpu', '--no-sandbox',
-                '--disable-dev-shm-usage', '--no-pdf-header-footer', '--user-data-dir='.$temporaryDirectory.DIRECTORY_SEPARATOR.'chrome-profile',
-                '--print-to-pdf='.$pdfPath,
-                'file:///'.str_replace('\\', '/', $htmlPath),
-            ]);
-            $process->setTimeout((float) config('office.pdf.timeout_seconds', 120));
-            $process->mustRun();
+            $defaultPdfContents = $this->printHtmlToPdf($defaultHtml, $temporaryDirectory, self::LAYOUT_A4_DEFAULT);
+            $contents = $defaultPdfContents;
 
-            if (! File::exists($pdfPath) || File::size($pdfPath) === 0) {
-                throw new RuntimeException('Chrome tidak menghasilkan file PDF yang valid.');
+            if (
+                $this->pageInspector->pageCount($defaultPdfContents) === 2
+                && $this->isSignatureOnSecondPage($defaultHtml, $temporaryDirectory)
+            ) {
+                foreach ([self::LAYOUT_F4_COMPACT, self::LAYOUT_F4_MINIMAL] as $profile) {
+                    $candidateHtml = $this->renderDocumentShell($quotation, $renderedContent, $profile);
+                    $candidatePdfContents = $this->printHtmlToPdf($candidateHtml, $temporaryDirectory, $profile);
+
+                    if ($this->pageInspector->pageCount($candidatePdfContents) === 1) {
+                        $contents = $candidatePdfContents;
+
+                        break;
+                    }
+                }
             }
 
-            $contents = File::get($pdfPath);
             $disk = Storage::disk($file->disk);
             $temporaryPath = $file->path.'.tmp-'.Str::uuid();
             $disk->put($temporaryPath, $contents);
@@ -66,14 +76,60 @@ class QuotationPdfRenderer
         }
     }
 
-    public function documentHtml(Quotation $quotation): string
+    public function documentHtml(Quotation $quotation, string $layoutProfile = self::LAYOUT_A4_DEFAULT): string
+    {
+        return $this->renderDocumentShell(
+            $quotation,
+            $this->documentRenderer->content($quotation, false),
+            $layoutProfile,
+        );
+    }
+
+    private function renderDocumentShell(Quotation $quotation, string $renderedHtml, string $layoutProfile): string
     {
         return view('quotations.document', [
             'quotation' => $quotation,
-            'renderedHtml' => $this->documentRenderer->content($quotation, false),
+            'renderedHtml' => $renderedHtml,
             'isDraft' => false,
             'browserPreview' => false,
+            'layoutProfile' => $layoutProfile,
         ])->render();
+    }
+
+    private function isSignatureOnSecondPage(string $defaultHtml, string $temporaryDirectory): bool
+    {
+        $probedHtml = $this->pageInspector->injectSignatureProbe($defaultHtml);
+        if ($probedHtml === null) {
+            return false;
+        }
+
+        $probedPdfContents = $this->printHtmlToPdf($probedHtml, $temporaryDirectory, 'a4-signature-probe');
+
+        return $this->pageInspector->markerPageNumber($probedPdfContents) === 2;
+    }
+
+    private function printHtmlToPdf(string $html, string $temporaryDirectory, string $variant): string
+    {
+        $htmlPath = $temporaryDirectory.DIRECTORY_SEPARATOR."quotation-{$variant}.html";
+        $pdfPath = $temporaryDirectory.DIRECTORY_SEPARATOR."quotation-{$variant}.pdf";
+        $profilePath = $temporaryDirectory.DIRECTORY_SEPARATOR."chrome-profile-{$variant}";
+
+        File::put($htmlPath, $html);
+
+        $process = new Process([
+            $this->chromeBinary(), '--headless=new', '--disable-gpu', '--no-sandbox',
+            '--disable-dev-shm-usage', '--no-pdf-header-footer', '--user-data-dir='.$profilePath,
+            '--print-to-pdf='.$pdfPath,
+            'file:///'.str_replace('\\', '/', $htmlPath),
+        ]);
+        $process->setTimeout((float) config('office.pdf.timeout_seconds', 120));
+        $process->mustRun();
+
+        if (! File::exists($pdfPath) || File::size($pdfPath) === 0) {
+            throw new RuntimeException('Chrome tidak menghasilkan file PDF yang valid.');
+        }
+
+        return File::get($pdfPath);
     }
 
     private function chromeBinary(): string
